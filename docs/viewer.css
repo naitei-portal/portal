@@ -1,0 +1,8 @@
+.viewer { width: 100vw; height: 100dvh; max-width: none; max-height: none; margin: 0; padding: 0; border: 0; background: #3b3d40; color: #fff; overflow: hidden; }
+.viewer[open] { display: grid; grid-template-rows: auto minmax(0, 1fr); }
+.viewer-bar { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 12px; align-items: center; background: #232629; padding: 10px max(14px, env(safe-area-inset-right, 0px)) 10px max(14px, env(safe-area-inset-left, 0px)); padding-top: calc(10px + env(safe-area-inset-top, 0px)); font-size: 14px; }
+.viewer-bar span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: center; }
+.viewer-bar button, .viewer-bar a { background: none; border: 0; color: #fff; font: inherit; font-weight: 700; padding: 8px 4px; cursor: pointer; text-decoration: none; }
+.viewer-body { overflow: auto; display: grid; justify-items: center; align-content: start; gap: 12px; padding: 12px; }
+.viewer-body canvas { background: #fff; display: block; height: auto; }
+.viewer-body img { max-width: 100%; }

@@ -1,0 +1,63 @@
+/* 管理サイトと発行ページの共通の見た目 */
+:root {
+  --ink: #22262b; --sub: #5c636b; --line: #d9d7cf; --line2: #ebe9e2; --bg: #f7f6f2; --paper: #fff;
+  --main: #24476b; --main-soft: #e9eef3; --warn: #a63a21; --warn-soft: #f8ebe6; --ok: #2f6b4a;
+  color-scheme: light;
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+html { -webkit-text-size-adjust: 100%; }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 15px/1.7 "Zen Kaku Gothic New", "Hiragino Sans", "Noto Sans JP", sans-serif; overflow-wrap: anywhere; }
+button, input, select, textarea { font: inherit; color: inherit; }
+button { cursor: pointer; }
+h1, h2, h3, p { margin: 0; }
+h1 { font-size: 28px; line-height: 1.35; font-weight: 700; }
+h2 { font-size: 19px; line-height: 1.5; font-weight: 700; }
+h3 { font-size: 16px; font-weight: 700; }
+a { color: var(--main); }
+:focus-visible { outline: 2px solid var(--main); outline-offset: 2px; }
+
+.btn { background: var(--paper); border: 1px solid #aeb3b8; border-radius: 4px; padding: 9px 16px; font-weight: 700; min-height: 44px; white-space: nowrap; }
+label.btn { display: inline-flex; align-items: center; cursor: pointer; }
+.btn:hover { background: var(--main-soft); }
+.btn.main { background: var(--main); border-color: var(--main); color: #fff; }
+.btn.main:hover { background: #1b3854; }
+.btn.small { min-height: 36px; padding: 4px 12px; font-size: 14px; }
+.btn.danger { color: var(--warn); border-color: #d6aa9d; }
+.btn.danger.armed { background: var(--warn); border-color: var(--warn); color: #fff; }
+.btn:disabled { opacity: .55; cursor: wait; }
+.text { background: none; border: 0; padding: 6px 2px; color: var(--main); text-decoration: underline; text-underline-offset: 3px; font-size: 14px; }
+.err { color: var(--warn); font-weight: 700; }
+.note { color: var(--sub); font-size: 14px; }
+.warnbox { background: var(--warn-soft); padding: 10px 14px; font-size: 14px; }
+
+.f { display: grid; gap: 4px; align-content: start; }
+.f > span, legend { font-weight: 700; font-size: 14px; }
+.f small { font-weight: 400; color: var(--sub); font-size: 13px; }
+.f input:not([type=checkbox]):not([type=color]), .f select, .f textarea, .in { width: 100%; border: 1px solid #aeb3b8; border-radius: 4px; padding: 9px 10px; background: #fff; font-size: 16px; min-height: 44px; }
+.f textarea { min-height: 120px; line-height: 1.7; resize: vertical; }
+.f input[type=color], .in[type=color] { width: 72px; height: 44px; padding: 4px; border: 1px solid #aeb3b8; border-radius: 4px; background: #fff; }
+fieldset { border: 0; margin: 0; padding: 0; min-width: 0; }
+.check { display: inline-flex; gap: 8px; align-items: center; min-height: 36px; margin-right: 14px; }
+.check input { width: 18px; height: 18px; margin: 0; accent-color: var(--main); flex: none; }
+
+.gate { max-width: 440px; margin: 0 auto; padding: 14vh 20px 40px; display: grid; gap: 14px; }
+.gate-co { font-weight: 700; color: var(--main); }
+.gate form { display: grid; gap: 14px; }
+
+dialog { border: 0; padding: 0; color: inherit; background: var(--paper); }
+dialog::backdrop { background: rgba(25, 28, 32, .45); }
+.modal { width: min(640px, calc(100vw - 24px)); max-height: calc(100dvh - 32px); border-radius: 6px; padding: 24px; overflow: auto; }
+.modal > * + * { margin-top: 16px; }
+.acts { display: flex; flex-wrap: wrap; gap: 10px; justify-content: flex-end; align-items: center; }
+.acts .left { margin-right: auto; }
+.issued { border-top: 1px solid var(--line); padding-top: 14px; display: grid; gap: 8px; }
+.issued textarea { width: 100%; height: 150px; border: 1px solid var(--line); border-radius: 4px; padding: 10px; font-size: 14px; background: var(--bg); }
+.issued .btn { justify-self: start; }
+.toast { position: fixed; left: 50%; bottom: calc(24px + env(safe-area-inset-bottom, 0px)); transform: translateX(-50%); background: var(--ink); color: #fff; padding: 10px 18px; border-radius: 4px; max-width: calc(100vw - 32px); z-index: 50; display: flex; gap: 14px; align-items: center; }
+.toast button { background: none; border: 0; color: #fff; text-decoration: underline; font-weight: 700; white-space: nowrap; }
+.scroll { overflow-x: auto; }
+table { border-collapse: collapse; width: 100%; }
+th, td { text-align: left; padding: 10px 12px 10px 0; border-bottom: 1px solid var(--line2); vertical-align: middle; }
+th { font-size: 13px; color: var(--sub); font-weight: 500; border-bottom-color: var(--line); white-space: nowrap; }
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }

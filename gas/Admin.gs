@@ -1,226 +1,351 @@
 /**
- * 担当者向けのメニューと処理。
+ * お客様の管理サイトの処理。
  */
 
-function onOpen() {
-  SpreadsheetApp.getUi().createMenu('内定者ポータル')
-    .addItem('URL・パスワードを発行（選択した内定者）', 'issueCredentials')
-    .addItem('進捗一覧を更新', 'refreshProgress')
-    .addSeparator()
-    .addItem('初期セットアップ（シートを作成）', 'setupTemplate')
-    .addToUi();
+const HIDDEN_COLS = ['アクセスキー', 'パスワードハッシュ', 'ソルト', 'ログイン世代', '失敗回数', 'ロック解除', '削除', 'NEW基準日時'];
+
+function publicRow_(r) {
+  const o = {};
+  Object.keys(r).forEach(k => { if (k !== '_row' && HIDDEN_COLS.indexOf(k) < 0) o[k] = r[k]; });
+  return o;
+}
+function publicStudent_(r) {
+  return Object.assign(publicRow_(r), { url: r['アクセスキー'] ? studentUrl_(r['アクセスキー']) : '', locked: Number(r['ロック解除']) > Date.now() });
+}
+function studentUrl_(key) { return `${SITE_URL}?c=${CO_.code}&k=${key}`; }
+function adminUrl_(key) { return `${SITE_URL}admin/?c=${CO_.code}&k=${key}`; }
+
+/** 管理サイトに出すもの一式 */
+function adminData_(req, who) {
+  const set = settings_();
+  const list = name => alive_(name).map(publicRow_);
+  const checks = {};
+  table_(SHEET.LOG_CHECK).rows.forEach(r => { checks[r['内定者ID'] + '|' + r['タスクID']] = { s: r['状態'], at: r['日時'] }; });
+  return { ok: true, today: today_(), now: now_(), me: who, settings: set, texts: DEFAULT_TEXTS, linkTypes: LINK_TYPES,
+    years: table_(SHEET.YEARS).rows.map(publicRow_),
+    admins: table_(SHEET.ADMINS).rows.map(publicRow_),
+    student: alive_(SHEET.STUDENTS).map(publicStudent_),
+    event: list(SHEET.EVENTS), task: list(SHEET.TASKS), news: list(SHEET.NEWS), content: list(SHEET.CONTENTS), photo: list(SHEET.GALLERY),
+    files: table_(SHEET.FILES).rows.map(r => ({ id: r['ファイルID'], name: r['名前'], mime: r['種類'] })),
+    myEvents: table_(SHEET.LOG_MYEVENT).rows.filter(r => r['削除'] !== '1').map(publicRow_), checks };
 }
 
-/** 行を追加したら ID と登録日時を自動で入れる（シンプルトリガー） */
-function onEdit(e) {
-  const sh = e.range.getSheet();
-  const prefix = ID_PREFIX[sh.getName()];
-  if (!prefix) return;
-  const from = Math.max(2, e.range.getRow());
-  const to = e.range.getRow() + e.range.getNumRows() - 1;
-  if (to >= from) assignIds_(sh, prefix, from, to);
-}
+/* ---------- 保存 ---------- */
 
-/**
- * from〜to 行のうち、ID が空で他の列に入力がある行に ID を振る。
- * 「登録日時」列があれば同時に記録する（NEW 表示の判定に使う）。
- * 入力が全部消された行は ID と登録日時も消す。
- * 番号は一度使ったら再利用しない（消した ID の記録が別の行に紐づかないように）。
- */
-function assignIds_(sh, prefix, from, to) {
-  const lastCol = sh.getLastColumn();
-  const headers = sh.getRange(1, 1, 1, lastCol).getValues()[0];
-  const regCol = headers.indexOf('登録日時') + 1;
-  const lastRow = sh.getLastRow();
-  if (lastRow < 2) return;
-
-  const props = PropertiesService.getDocumentProperties();
-  const seqKey = 'seq_' + prefix;
-  const ids = sh.getRange(2, 1, lastRow - 1, 1).getValues().map(r => String(r[0]));
-  let max = ids.reduce((m, id) => {
-    const n = id.startsWith(prefix) ? parseInt(id.slice(prefix.length), 10) : 0;
-    return isNaN(n) ? m : Math.max(m, n);
-  }, Number(props.getProperty(seqKey)) || 0);
-  const start = max;
-
-  const end = Math.min(to, lastRow);
-  if (end < from) return;
-  const block = sh.getRange(from, 1, end - from + 1, lastCol).getValues();
-  block.forEach((row, i) => {
-    // ID・登録日時・チェックボックス以外に何か入っていれば「行がある」とみなす
-    const filled = row.some((v, j) => j > 0 && j !== regCol - 1 && v !== '' && v !== false && v !== true);
-    if (row[0] && !filled) {
-      sh.getRange(from + i, 1).clearContent();
-      if (regCol) sh.getRange(from + i, regCol).clearContent();
-      return;
-    }
-    if (row[0] || !filled) return;
-    max += 1;
-    sh.getRange(from + i, 1).setValue(prefix + ('00' + max).slice(-3));
-    if (regCol) sh.getRange(from + i, regCol).setValue(new Date());
-  });
-  if (max !== start || !props.getProperty(seqKey)) props.setProperty(seqKey, String(max));
-}
-
-/* ---------- URL・パスワードの発行 ---------- */
-
-function issueCredentials() {
-  const ui = SpreadsheetApp.getUi();
-  const sh = SpreadsheetApp.getActiveSheet();
-  if (sh.getName() !== SHEET.STUDENTS) {
-    ui.alert('「内定者」シートで、発行したい人の行を選択してから実行してください。');
-    return;
-  }
-  const s = settings_();
-  if (!s['画面URL'] || !s['会社コード']) {
-    ui.alert('「設定」シートの「画面URL」と「会社コード」を入力してください。');
-    return;
-  }
-
-  const rowNums = selectedRows_(sh).filter(r => r >= 2);
-  const { headers, rows } = readTable_(SHEET.STUDENTS);
-  const targets = rows.filter(r => rowNums.includes(r._row) && r['氏名']);
-  if (!targets.length) { ui.alert('氏名が入力されている行を選択してください。'); return; }
-
-  const reissue = targets.filter(r => r['パスワードハッシュ']).map(r => r['氏名']);
-  if (reissue.length) {
-    const ok = ui.alert('パスワードの再発行',
-      `次の人は発行済みです。新しいパスワードを発行すると、前のパスワードと保存済みのログインは使えなくなります。\n\n${reissue.join('、')}\n\n続けますか？`,
-      ui.ButtonSet.YES_NO);
-    if (ok !== ui.Button.YES) return;
-  }
-
-  const texts = texts_();
-  const base = String(s['画面URL']).replace(/\/?$/, '/');
-  const messages = [];
-  const c = name => col_(headers, name);
-
-  targets.forEach(r => {
-    if (!r['内定者ID']) assignIds_(sh, ID_PREFIX[SHEET.STUDENTS], r._row, r._row);
-    const key = r['アクセスキー'] || randomString_(32, 'abcdefghijklmnopqrstuvwxyz0123456789');
-    const password = randomString_(8);
-    const salt = randomString_(16);
-    const url = `${base}?c=${encodeURIComponent(s['会社コード'])}&k=${key}`;
-
-    sh.getRange(r._row, c('アクセスキー')).setValue(key);
-    sh.getRange(r._row, c('パスワードハッシュ')).setValue(sha256_(salt + password));
-    sh.getRange(r._row, c('ソルト')).setValue(salt);
-    sh.getRange(r._row, c('ログイン世代')).setValue((Number(r['ログイン世代']) || 0) + 1);
-    sh.getRange(r._row, c('失敗回数')).setValue(0);
-    sh.getRange(r._row, c('ロック解除日時')).setValue('');
-    sh.getRange(r._row, c('発行日時')).setValue(new Date());
-    sh.getRange(r._row, c('個別URL')).setValue(url);
-    if (r['利用'] !== true) sh.getRange(r._row, c('利用')).setValue(true);
-
-    messages.push({
-      name: r['氏名'],
-      text: String(texts['発行メッセージ'])
-        .replace(/\{名前\}/g, r['表示名'] || r['氏名'])
-        .replace(/\{URL\}/g, url)
-        .replace(/\{パスワード\}/g, password),
-    });
-  });
-
-  showMessages_(messages);
-}
-
-function selectedRows_(sh) {
-  const out = [];
-  sh.getActiveRangeList().getRanges().forEach(rg => {
-    for (let i = 0; i < rg.getNumRows(); i++) out.push(rg.getRow() + i);
-  });
-  return out;
-}
-
-function showMessages_(messages) {
-  const esc = s => String(s).replace(/[&<>"]/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[ch]));
-  const blocks = messages.map((m, i) => `
-    <section>
-      <h3>${esc(m.name)}さん</h3>
-      <textarea id="m${i}" readonly>${esc(m.text)}</textarea>
-      <button onclick="copy('m${i}', this)">コピー</button>
-    </section>`).join('');
-  const html = HtmlService.createHtmlOutput(`
-    <style>
-      body{font-family:sans-serif;font-size:13px;color:#1d2430}
-      p{color:#c2410c;font-weight:bold}
-      section{margin-bottom:16px}
-      h3{font-size:14px;margin:0 0 4px}
-      textarea{width:100%;height:120px;font:inherit;box-sizing:border-box}
-      button{margin-top:4px;padding:4px 12px}
-    </style>
-    <p>パスワードはこの画面でしか確認できません。閉じる前にコピーして、LINEで送ってください。</p>
-    ${blocks}
-    <script>
-      function copy(id, btn){ const t=document.getElementById(id); t.select();
-        navigator.clipboard.writeText(t.value).then(()=>btn.textContent='コピーしました', ()=>{document.execCommand('copy');btn.textContent='コピーしました'}); }
-    </script>`).setWidth(520).setHeight(Math.min(640, 160 + messages.length * 190));
-  SpreadsheetApp.getUi().showModalDialog(html, 'LINEで送る案内文');
-}
-
-/* ---------- 進捗一覧 ---------- */
-
-// ファイルの読み込み順に左右されないよう、他ファイルの定数は使わず文字で書く
-const PROGRESS_COLOR = {
-  '未確認': '#fde2e1',
-  '確認済': '#fff4c2',
-  '対応済': '#d9f2e3',
-  '対象外': '#f1f3f4',
-};
-
-/** 記録_チェックの最新状態から、内定者×やることの表を作り直す */
-function refreshProgress() {
-  const sh = sheet_(SHEET.PROGRESS);
-  const now = new Date();
-  const students = readTable_(SHEET.STUDENTS).rows.filter(r => r['内定者ID'] && r['状態'] !== '辞退');
-  const tasks = readTable_(SHEET.TASKS).rows
-    .filter(r => r['タスクID'] && isPublished_(r, now))
-    .sort((a, b) => (a['期限'] || 8.64e15) - (b['期限'] || 8.64e15));
-  const latest = latestChecks_();
-
-  const header = ['内定者', '状態', '前回ログイン', '完了'].concat(
-    tasks.map(t => t['期限'] instanceof Date ? `${t['タイトル']}（${fmtDate_(t['期限'], 'M/d')}）` : t['タイトル']));
-
-  const values = [], colors = [], weights = [];
-  students.forEach(s => {
-    let done = 0, total = 0;
-    const cells = tasks.map(t => {
-      if (!matchesTarget_(t['対象'], s)) return STATUS.NA;
-      total += 1;
-      const st = latest[`${s['内定者ID']}|${t['タスクID']}`] || STATUS.UNSEEN;
-      if (st === STATUS.DONE) done += 1;
-      return st;
-    });
-    values.push([s['氏名'], s['状態'], s['前回ログイン'] || '未ログイン', `${done} / ${total}`].concat(cells));
-    colors.push([null, null, s['前回ログイン'] ? null : PROGRESS_COLOR[STATUS.UNSEEN], null].concat(cells.map(c => PROGRESS_COLOR[c])));
-    weights.push(['normal', 'normal', 'normal', 'normal'].concat(cells.map((c, i) => {
-      const due = tasks[i]['期限'];
-      return (c === STATUS.UNSEEN || c === STATUS.SEEN) && due instanceof Date && due < now ? 'bold' : 'normal';
-    })));
-  });
-
-  sh.clear();
-  sh.getRange(1, 1).setValue(`最終更新：${fmtDate_(now, 'yyyy/MM/dd HH:mm')}　赤＝未確認　黄＝確認済　緑＝対応済　太字＝期限切れ`)
-    .setFontColor(COLOR_AUTO);
-  sh.getRange(2, 1, 1, header.length).setValues([header])
-    .setFontWeight('bold').setFontColor('#ffffff').setBackground(COLOR_AUTO).setWrap(true).setVerticalAlignment('middle');
-  if (values.length) {
-    const body = sh.getRange(3, 1, values.length, header.length);
-    body.setValues(values).setBackgrounds(colors).setFontWeights(weights);
-    sh.getRange(3, 3, values.length, 1).setNumberFormat('m/d hh:mm');
-    sh.getRange(3, 4, values.length, header.length - 3).setHorizontalAlignment('center');
-  }
-  sh.setFrozenRows(2);
-  sh.setFrozenColumns(1);
-  sh.setColumnWidth(1, 140);
-  if (tasks.length) sh.setColumnWidths(5, tasks.length, 140);
-}
-
-/** {内定者ID|タスクID: 最新の状態} */
-function latestChecks_() {
+/** 入力を確かめて、保存する形に整える */
+function clean_(kind, item) {
+  const def = KINDS[kind];
   const out = {};
-  readTable_(SHEET.LOG_CHECK).rows.forEach(r => {
-    if (r['内定者ID'] && r['タスクID']) out[`${r['内定者ID']}|${r['タスクID']}`] = r['状態'];
+  Object.keys(def.fields).forEach(name => {
+    if (item[name] === undefined) return;
+    out[name] = cleanValue_(name, def.fields[name], item[name]);
   });
+  if (def.target) Object.assign(out, cleanTarget_(item));
   return out;
 }
+
+function cleanValue_(name, type, raw) {
+  const v = String(raw == null ? '' : raw).replace(/\r\n?/g, '\n').trim();
+  if (typeof type === 'number') {
+    if (v.length > type) stop_(`「${name}」は${type}文字までです。`);
+    return v;
+  }
+  if (Array.isArray(type)) {
+    if (type.indexOf(v) < 0) stop_(`「${name}」を選んでください。`);
+    return v;
+  }
+  switch (type) {
+    case 'flag': return raw === true || v === '1' ? '1' : '';
+    case 'date': if (v && !isDate_(v)) stop_(`「${name}」の日付を確かめてください。`); return v;
+    case 'time': if (v && !/^([01]\d|2[0-3]):[0-5]\d$/.test(v)) stop_(`「${name}」の時刻を確かめてください。`); return v;
+    case 'year': if (!table_(SHEET.YEARS).rows.some(y => y['年次'] === v)) stop_('年次を選んでください。'); return v;
+    case 'url': return cleanUrl_(name, v);
+    case 'file': if (v && !fileExists_(v)) stop_(`「${name}」のファイルが見つかりません。もう一度選んでください。`); return v;
+    case 'links': return cleanLinks_(raw);
+  }
+  throw new Error('type ' + type);
+}
+function fileExists_(fid) { return table_(SHEET.FILES).rows.some(f => f['ファイルID'] === fid); }
+function cleanUrl_(name, v) {
+  if (v && !/^https?:\/\/[^\s]+$/i.test(v)) stop_(`「${name}」は https:// から始まる URL を入れてください。`);
+  return v;
+}
+/** [{label, url} か {label, fid}] → 「表示名|URL」の行 */
+function cleanLinks_(list) {
+  if (!Array.isArray(list)) list = parseLinks_(list); // 保存済みの形のまま送られてきた場合
+  return list.slice(0, 20).map(l => {
+    const label = String(l.label || '').replace(/[|\n\r]/g, ' ').trim().slice(0, 100);
+    if (l.fid) {
+      if (!fileExists_(l.fid)) stop_('添付したファイルが見つかりません。もう一度選んでください。');
+      return `${label || '添付ファイル'}|file:${l.fid}`;
+    }
+    const url = cleanUrl_('リンク', String(l.url || '').trim());
+    if (!url) return '';
+    return `${label || 'リンクを開く'}|${url.replace(/\|/g, '%7C')}`;
+  }).filter(Boolean).join('\n');
+}
+
+function cleanTarget_(item) {
+  const list = v => (Array.isArray(v) ? v : String(v || '').split(',')).map(String).filter(Boolean);
+  const to = item['宛先'];
+  if (['共通', '年次', '個別'].indexOf(to) < 0) stop_('宛先を選んでください。');
+  const out = { '宛先': to, '対象年次': '', '対象状態': '', '対象グループ': '', '対象者': '',
+    '公開': item['公開'] === true || item['公開'] === '1' ? '1' : '',
+    '公開開始日': cleanValue_('公開開始日', 'date', item['公開開始日']) };
+  if (to === '年次') {
+    const years = table_(SHEET.YEARS).rows.map(y => y['年次']);
+    const picked = list(item['対象年次']).filter(y => years.indexOf(y) >= 0);
+    if (!picked.length) stop_('送る年次を1つ以上選んでください。');
+    out['対象年次'] = picked.join(',');
+  }
+  if (to === '個別') {
+    const ids = alive_(SHEET.STUDENTS).map(s => s['内定者ID']);
+    const picked = list(item['対象者']).filter(id => ids.indexOf(id) >= 0);
+    if (!picked.length) stop_('送る人を1人以上選んでください。');
+    out['対象者'] = picked.join(',');
+  } else {
+    if (item['対象状態']) out['対象状態'] = cleanValue_('対象状態', ['未承諾', '承諾済'], item['対象状態']);
+    out['対象グループ'] = cleanValue_('対象グループ', 40, item['対象グループ']);
+  }
+  return out;
+}
+
+/** 新規（IDなし）か変更（IDあり）。base はその人が開いたときの更新日時 */
+function adminSave_(req, who) {
+  const def = Object.prototype.hasOwnProperty.call(KINDS, req.kind) ? KINDS[req.kind] : null;
+  if (!def || !req.item) return fail_('bad_request');
+  return withLock_(() => {
+    const t = table_(SHEET[def.sheet]);
+    const idCol = t.headers[0];
+    const id = req.item[idCol];
+    const row = id ? t.rows.find(r => r[idCol] === id && r['削除'] !== '1') : null;
+    if (id && !row) stop_('この項目は、ほかの担当者が削除しました。「最新に更新」を押してください。');
+    if (row && req.base !== undefined && req.base !== row['更新日時']) {
+      stop_(`${row['更新者']}さんが先に変更しました。入力した内容を控えてから「最新に更新」を押し、もう一度直してください。`);
+    }
+    const v = clean_(req.kind, req.item);
+    const merged = Object.assign({}, row || {}, v);
+    if (req.kind === 'student') {
+      if (!merged['氏名']) stop_('氏名を入れてください。');
+      if (merged['状態'] === '辞退') v['利用'] = '';
+    } else if (req.kind !== 'photo' && !merged['タイトル']) stop_('タイトルを入れてください。');
+    // 下書きのうちは日付が空でもよい
+    if (merged['公開'] === '1' || req.kind === 'photo') def.need.forEach(n => { if (!merged[n]) stop_(`公開するには「${n}」を入れてください。`); });
+    if (merged['開始'] && merged['終了'] && merged['終了'] < merged['開始']) stop_('終了の時刻が、開始より前になっています。');
+
+    const now = now_();
+    v['更新日時'] = now + '.' + String(Date.now() % 1000).padStart(3, '0');
+    v['更新者'] = who.name;
+    if (def.target && v['公開'] === '1' && !(row && row['公開'] === '1')) v['公開日時'] = now;
+    let saved = row;
+    if (row) updateRow_(t, row, v);
+    else {
+      v[idCol] = makeId_(def.prefix, nextNo_(t, def.prefix));
+      v['登録日時'] = now;
+      insertRows_(t, [v]);
+      saved = t.rows[t.rows.length - 1];
+    }
+    log_(who.name, `${SHEET[def.sheet]} ${saved[idCol]} を${row ? '変更' : '追加'}`);
+    return { ok: true, item: req.kind === 'student' ? publicStudent_(saved) : publicRow_(saved) };
+  });
+}
+
+function adminDelete_(req, who) {
+  const def = Object.prototype.hasOwnProperty.call(KINDS, req.kind) ? KINDS[req.kind] : null;
+  if (!def) return fail_('bad_request');
+  return withLock_(() => {
+    const t = table_(SHEET[def.sheet]);
+    const row = t.rows.find(r => r[t.headers[0]] === req.id && r['削除'] !== '1');
+    if (!row) return { ok: true };
+    const patch = { '削除': '1', '更新日時': now_(), '更新者': who.name };
+    if (req.kind === 'student') {
+      // 名前などの個人情報はシートからも消す
+      Object.assign(patch, { '氏名': '', '表示名': '', 'グループ': '', 'メモ': '', '利用': '', 'アクセスキー': '', 'パスワードハッシュ': '', 'ソルト': '' });
+      const my = table_(SHEET.LOG_MYEVENT);
+      my.rows.filter(r => r['内定者ID'] === req.id).forEach(r => updateRow_(my, r, { '内容': '', 'メモ': '', '削除': '1' }));
+    }
+    updateRow_(t, row, patch);
+    log_(who.name, `${SHEET[def.sheet]} ${req.id} を削除`);
+    return { ok: true };
+  });
+}
+
+/* ---------- 内定者の登録・URLの発行 ---------- */
+
+function adminStudentsAdd_(req, who) {
+  return withLock_(() => {
+    const base = clean_('student', { '年次': req.year, '状態': req.state });
+    const rows = (Array.isArray(req.rows) ? req.rows : []).slice(0, 200)
+      .map(r => clean_('student', { '氏名': r.name, '表示名': r.name, 'グループ': r.group || '' })).filter(r => r['氏名']);
+    if (!rows.length) stop_('氏名を1人以上入れてください。');
+    const t = table_(SHEET.STUDENTS);
+    let n = nextNo_(t, 'S');
+    const now = now_();
+    insertRows_(t, rows.map(r => Object.assign(r, base, { '内定者ID': makeId_('S', n++), '利用': '1', '登録日時': now, '更新日時': now, '更新者': who.name })));
+    log_(who.name, `内定者を${rows.length}人追加`);
+    return { ok: true, items: t.rows.slice(-rows.length).map(publicStudent_) };
+  });
+}
+
+function adminIssue_(req, who) {
+  return withLock_(() => {
+    const ids = (Array.isArray(req.ids) ? req.ids : []).slice(0, 100);
+    const t = table_(SHEET.STUDENTS);
+    const rows = t.rows.filter(r => ids.indexOf(r['内定者ID']) >= 0 && r['削除'] !== '1');
+    if (!rows.length) stop_('発行する人を選んでください。');
+    const ng = rows.filter(r => r['状態'] === '辞退' || !activeYear_(r['年次']));
+    if (ng.length) stop_(`${ng.map(r => r['氏名']).join('、')}さんは、辞退または終了した年次のため発行できません。`);
+    const tpl = texts_(settings_())['発行メッセージ'];
+    const out = rows.map(r => {
+      const key = r['アクセスキー'] || random_(32, KEY_CHARS);
+      const password = setPassword_(t, r, 8);
+      updateRow_(t, r, { 'アクセスキー': key, '発行日時': now_(), '利用': '1' });
+      const map = { '名前': r['表示名'] || r['氏名'], 'URL': studentUrl_(key), 'パスワード': password };
+      let text = tpl.replace(/\{(名前|URL|パスワード)\}/g, (m, k) => map[k]);
+      // 文面から差し込みが消されていても、URL とパスワードは必ず届くようにする
+      if (tpl.indexOf('{URL}') < 0) text += `\n\nURL：${map.URL}`;
+      if (tpl.indexOf('{パスワード}') < 0) text += `\nパスワード：${password}`;
+      return { id: r['内定者ID'], name: r['氏名'], text, item: publicStudent_(r) };
+    });
+    log_(who.name, `URL・パスワードを発行：${rows.map(r => r['内定者ID']).join('、')}`);
+    return { ok: true, items: out };
+  });
+}
+
+/** その内定者から見える画面のデータ。前回ログインは変えない */
+function adminPreview_(req) {
+  const s = alive_(SHEET.STUDENTS).find(r => r['内定者ID'] === req.id);
+  return s ? studentView_(s, '') : fail_('not_found');
+}
+
+/* ---------- 設定 ---------- */
+
+function adminSettings_(req, who) {
+  const allow = {
+    '会社名': 100, 'テンプレート': ['スタンダード', 'やわらか', 'きちんと'], 'トップ写真': 'file', '問い合わせ先の表示': 60,
+    '自分の予定の追加': 'flag', '自分の予定の選択肢': 300,
+  };
+  return withLock_(() => {
+    const out = {};
+    const values = req.values || {};
+    Object.keys(values).forEach(k => {
+      const v = String(values[k] == null ? '' : values[k]).trim();
+      if (allow[k]) out[k] = cleanValue_(k, allow[k], values[k]);
+      else if (k === 'テーマ色') { if (!/^#[0-9a-f]{6}$/i.test(v)) stop_('テーマ色を選び直してください。'); out[k] = v; }
+      else if (['ログイン保持日数', 'お知らせの表示件数', '期限が近い表示（日）'].indexOf(k) >= 0) {
+        if (!/^\d{1,3}$/.test(v) || Number(v) < 1) stop_(`「${k}」は1以上の数字を入れてください。`);
+        out[k] = String(Number(v));
+      } else if (k.indexOf('リンク_') === 0 && LINK_TYPES.indexOf(k.slice(4)) >= 0) out[k] = cleanUrl_(k.slice(4), v);
+      else if (k.indexOf('言葉_') === 0 && DEFAULT_TEXTS[k.slice(3)] !== undefined) out[k] = cleanValue_(k.slice(3), 1000, values[k]);
+      else throw new Error('setting ' + k);
+    });
+    if (out['会社名'] === '') stop_('会社名を入れてください。');
+    saveSettings_(out);
+    log_(who.name, `設定を変更：${Object.keys(out).join('、')}`);
+    return { ok: true, settings: settings_() };
+  });
+}
+
+/* ---------- 年次 ---------- */
+
+function cleanYear_(y) {
+  const v = String(y || '').trim();
+  if (!/^20\d{2}$/.test(v)) stop_('卒業する年を4桁で選んでください（例：2028）。');
+  return v;
+}
+function yearRow_(year, portal) {
+  return { '年次': year, 'ポータル名': portal || `${year}年度入社 内定者ポータル`, '状態': '受付中', '登録日時': now_() };
+}
+
+/** 年次を追加する。from を指定すると、その年次あての案内を下書きとして写す（日付は年の差だけずらす） */
+function adminYearAdd_(req, who) {
+  return withLock_(() => {
+    const year = cleanYear_(req.year);
+    const t = table_(SHEET.YEARS);
+    if (t.rows.some(y => y['年次'] === year)) stop_(`${year.slice(2)}卒は、すでにあります。`);
+    insertRows_(t, [yearRow_(year, cleanValue_('ポータル名', 60, req.portal))]);
+    let copied = 0;
+    if (req.from) {
+      const gap = Number(year) - Number(cleanYear_(req.from));
+      const now = now_();
+      ['event', 'task', 'news'].forEach(kind => {
+        const def = KINDS[kind];
+        const s = table_(SHEET[def.sheet]);
+        let n = nextNo_(s, def.prefix);
+        const rows = s.rows.filter(r => r['削除'] !== '1' && r['宛先'] === '年次' && r['対象年次'].split(',').indexOf(req.from) >= 0).map(r => {
+          const o = Object.assign({}, r, { [s.headers[0]]: makeId_(def.prefix, n++), '対象年次': year, '公開': '', '公開日時': '',
+            '公開開始日': shiftYear_(r['公開開始日'], gap), '登録日時': now, '更新日時': now, '更新者': who.name });
+          ['日付', '期限', '掲載日'].forEach(k => { if (o[k]) o[k] = shiftYear_(o[k], gap); });
+          return o;
+        });
+        insertRows_(s, rows);
+        copied += rows.length;
+      });
+    }
+    log_(who.name, `${year}年次を追加（${copied}件を写した）`);
+    return { ok: true, copied };
+  });
+}
+
+function adminYearSave_(req, who) {
+  return withLock_(() => {
+    const t = table_(SHEET.YEARS);
+    const row = t.rows.find(y => y['年次'] === String(req.year));
+    if (!row) return fail_('not_found');
+    const patch = {};
+    if (req.portal !== undefined) { patch['ポータル名'] = cleanValue_('ポータル名', 60, req.portal); if (!patch['ポータル名']) stop_('ポータル名を入れてください。'); }
+    if (req.state !== undefined) patch['状態'] = cleanValue_('状態', ['受付中', '終了'], req.state);
+    updateRow_(t, row, patch);
+    log_(who.name, `${row['年次']}年次を変更：${Object.keys(patch).map(k => patch[k]).join('、')}`);
+    return { ok: true };
+  });
+}
+
+/* ---------- 担当者 ---------- */
+
+/** op: add（追加して発行）／ issue（パスワードを作り直す）／ stop ／ start */
+function member_(req, whoName, selfId) {
+  const t = table_(SHEET.ADMINS);
+  if (req.op === 'add') {
+    const name = cleanValue_('氏名', 60, req.name);
+    if (!name) stop_('担当者の氏名を入れてください。');
+    insertRows_(t, [{ '担当者ID': makeId_('A', nextNo_(t, 'A')), '氏名': name, '利用': '1', '登録日時': now_(), 'アクセスキー': random_(32, KEY_CHARS) }]);
+    const row = t.rows[t.rows.length - 1];
+    log_(whoName, `担当者 ${row['担当者ID']} を追加`);
+    return { ok: true, issued: { name, url: adminUrl_(row['アクセスキー']), password: setPassword_(t, row, 12) } };
+  }
+  const row = t.rows.find(r => r['担当者ID'] === req.id);
+  if (!row) return fail_('not_found');
+  if (req.op === 'issue') {
+    log_(whoName, `担当者 ${row['担当者ID']} のパスワードを再発行`);
+    updateRow_(t, row, { '利用': '1' });
+    return { ok: true, issued: { name: row['氏名'], url: adminUrl_(row['アクセスキー']), password: setPassword_(t, row, 12) } };
+  }
+  if (req.op === 'stop' && row['担当者ID'] === selfId) stop_('自分自身は停止できません。ほかの担当者にお願いしてください。');
+  if (req.op !== 'stop' && req.op !== 'start') return fail_('bad_request');
+  updateRow_(t, row, { '利用': req.op === 'start' ? '1' : '' });
+  log_(whoName, `担当者 ${row['担当者ID']} を${req.op === 'start' ? '再開' : '停止'}`);
+  return { ok: true };
+}
+function adminMember_(req, who) {
+  return withLock_(() => Object.assign(member_(req, who.name, who.id), { admins: table_(SHEET.ADMINS).rows.map(publicRow_) }));
+}
+
+/* ---------- ファイル ---------- */
+
+function adminUpload_(req, who) {
+  const mime = String(req.mime || '');
+  if (FILE_TYPES.indexOf(mime) < 0) stop_('アップロードできるのは、写真（JPG・PNG）と PDF です。Word や Excel は PDF にしてください。');
+  const data = String(req.data || '');
+  if (!data) return fail_('bad_request');
+  if (data.length * 3 / 4 > MAX_FILE_BYTES) stop_('ファイルが大きすぎます。5MB までにしてください。');
+  const name = String(req.name || 'file').replace(/[\\/:*?"<>|\n\r]/g, '_').slice(0, 100);
+  const file = DriveApp.getFolderById(CO_.row['フォルダID']).createFile(Utilities.newBlob(Utilities.base64Decode(data), mime, name));
+  return withLock_(() => {
+    const t = table_(SHEET.FILES);
+    const id = makeId_('F', nextNo_(t, 'F'));
+    insertRows_(t, [{ 'ファイルID': id, 'ドライブID': file.getId(), '名前': name, '種類': mime, 'サイズ': Math.round(data.length * 3 / 4), '登録日時': now_(), '登録者': who.name }]);
+    return { ok: true, file: { id, name, mime } };
+  });
+}
+function adminFile_(req) { return fileBody_(req.fid); }

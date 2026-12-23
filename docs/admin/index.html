@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex, nofollow">
+<meta name="referrer" content="no-referrer">
+<title>内定者ポータル 管理サイト</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Zen+Kaku+Gothic+New:wght@400;500;700&display=swap">
+<link rel="stylesheet" href="../viewer.css">
+<link rel="stylesheet" href="../office.css">
+<link rel="stylesheet" href="admin.css">
+</head>
+<body>
+<main class="gate" id="gate">
+  <p class="gate-co" id="gate-co">内定者ポータル</p>
+  <h1>管理サイト</h1>
+  <p id="gate-msg">読み込み中…</p>
+  <form id="gate-form" hidden novalidate>
+    <label class="f"><span>パスワード</span><input id="pw" type="password" autocomplete="current-password"></label>
+    <p class="err" id="gate-err" role="alert" hidden></p>
+    <button class="btn main" type="submit" id="gate-btn">管理サイトを開く</button>
+    <p class="note">パスワードがわからないときは、ほかの担当者の方に「設定 → 担当者」から作り直してもらうか、株式会社シンミドウの担当者にご連絡ください。</p>
+  </form>
+</main>
+
+<div class="shell" id="shell" hidden>
+  <header class="side">
+    <div class="brand"><b id="co"></b><span>内定者ポータル 管理サイト</span></div>
+    <nav id="nav" aria-label="メニュー"></nav>
+    <div class="side-foot"><span id="who"></span><button type="button" class="text" data-act="logout">ログアウト</button></div>
+  </header>
+  <div class="body">
+    <div class="bar">
+      <div class="years" id="years" role="group" aria-label="表示する年次"></div>
+      <div class="bar-r"><span id="synced"></span><button type="button" class="btn small" data-act="reload" id="reload">最新に更新</button></div>
+    </div>
+    <main id="view" tabindex="-1"></main>
+  </div>
+</div>
+
+<dialog id="editor" class="sheet"></dialog>
+<dialog id="modal" class="modal"></dialog>
+<div class="toast" id="toast" role="status" hidden></div>
+
+<script src="../clients.js"></script>
+<script src="../common.js"></script>
+<script src="admin.js"></script>
+</body>
+</html>

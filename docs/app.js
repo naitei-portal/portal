@@ -1,5 +1,5 @@
 /* 内定者ポータル 画面の処理
- * URL: ?c=会社コード&k=個別キー
+ * URL: ?c=会社コード&k=個別キー（管理サイトのプレビューでは ?preview=1）
  * ログイン状態と最後に読んだデータは端末（localStorage）に保存し、次回はすぐ表示してから最新を取りに行く。
  */
 (() => {
@@ -9,7 +9,7 @@
   const params = new URLSearchParams(location.search);
   const C = params.get('c') || '';
   const K = params.get('k') || '';
-  const API = (window.PORTAL_CLIENTS || {})[C];
+  const PREVIEW = params.get('preview') === '1' && window.parent !== window;
   const STORE_KEY = `naitei:${C}:${K}`;
   const WEEK = '日月火水木金土';
   const TEMPLATES = { 'スタンダード': 'standard', 'やわらか': 'soft', 'きちんと': 'bold' };
@@ -37,14 +37,12 @@
 
   /* ---------- 通信 ---------- */
   async function api(body) {
-    // text/plain で送ると事前確認（CORS プリフライト）が発生しない
-    const res = await fetch(API, { method: 'POST', body: JSON.stringify(body) });
-    if (!res.ok) throw new Error('http ' + res.status);
-    return res.json();
+    if (PREVIEW) return Portal.askParent(body);
+    return Portal.call(Object.assign({ c: C }, body), C);
   }
 
   /* ---------- 小道具 ---------- */
-  const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const esc = Portal.esc;
   const nl2br = s => esc(s).replace(/\r?\n/g, '<br>');
   const t = key => {
     const v = (D && D.texts && D.texts[key]) || DEFAULT_TEXTS[key] || '';
@@ -60,7 +58,7 @@
     pin: '<svg viewBox="0 0 24 24"><path d="M15 3l6 6-3 1-4 4 1 5-2 1-4-4-5 5-1-1 5-5-4-4 1-2 5 1 4-4z"/></svg>',
   };
   const linksHtml = links => (links && links.length)
-    ? `<div class="links">${links.map(l => `<a class="lk" href="${esc(l.url)}" target="_blank" rel="noopener">${l.file ? ICON.file : ICON.link}${esc(l.label)}</a>`).join('')}</div>`
+    ? `<div class="links">${links.map(l => l.fid ? `<button class="lk" type="button" data-file="${esc(l.fid)}" data-sig="${esc(l.sig)}">${ICON.file}${esc(l.label)}</button>` : `<a class="lk" href="${esc(l.url)}" target="_blank" rel="noopener">${l.file ? ICON.file : ICON.link}${esc(l.label)}</a>`).join('')}</div>`
     : '';
 
   let toastTimer;
@@ -71,6 +69,22 @@
     clearTimeout(toastTimer);
     toastTimer = setTimeout(() => { el.hidden = true; }, 3000);
   }
+
+  /* ---------- 写真・添付ファイル ---------- */
+  const loadFile = (fid, sig) => Portal.file(`${C}:${fid}`, () => api({ action: 'file', token: store.get().token, fid, sig }));
+  /** data-img を付けた画像に、あとから中身を入れる */
+  function fillImages(root) {
+    root.querySelectorAll('img[data-img]').forEach(async el => {
+      try { el.src = (await loadFile(el.dataset.img, el.dataset.sig)).url; } catch (e) { el.closest('.gitem, .thumb').classList.add('noimg'); }
+    });
+  }
+  document.addEventListener('click', async e => {
+    const b = e.target.closest('[data-file]');
+    if (!b || b.disabled) return;
+    b.disabled = true;
+    try { await Portal.view(await loadFile(b.dataset.file, b.dataset.sig), b); } catch (ex) { toast('ファイルを開けませんでした。もう一度お試しください'); }
+    b.disabled = false;
+  });
 
   /* ---------- 画面の切り替え ---------- */
   function show(view) {
@@ -87,14 +101,24 @@
     if (company.color && /^#[0-9a-f]{3,8}$/i.test(company.color)) document.documentElement.style.setProperty('--accent', company.color);
     $('app').dataset.tpl = TEMPLATES[company.template] || 'standard';
     const img = $('hero-img');
-    if (company.hero) img.style.setProperty('--hero', `url("${company.hero.replace(/"/g, '%22')}")`);
+    if (company.heroFile) loadFile(company.heroFile.fid, company.heroFile.sig).then(f => img.style.setProperty('--hero', `url("${f.url}")`), () => {});
+    else if (company.hero) img.style.setProperty('--hero', `url("${company.hero.replace(/"/g, '%22')}")`);
     else img.style.removeProperty('--hero');
     document.title = company.portal ? `${company.portal}｜${company.name || ''}` : '内定者ポータル';
   }
 
   /* ---------- 起動 ---------- */
   function boot() {
-    if (!API || !K) {
+    if (PREVIEW) {
+      showState('読み込み中…', true);
+      window.addEventListener('message', e => {
+        if (e.source !== window.parent || !e.data || e.data.type !== 'preview-data') return;
+        D = e.data.data; currentTab = 'home'; render();
+      });
+      window.parent.postMessage({ type: 'preview-ready' }, Portal.origin);
+      return;
+    }
+    if (!Portal.ready(C) || !K) {
       showState('URLが正しくありません。お送りしたURLをもう一度開いてください。', false);
       return;
     }
@@ -114,6 +138,7 @@
       if (!res.ok) {
         if (res.error === 'auth') {
           store.clear();
+          Portal.forget();
           D = null;
           showLogin('ログインの有効期限が切れました。もう一度パスワードを入力してください。');
           return;
@@ -178,6 +203,7 @@
   });
 
   $('logout').addEventListener('click', e => {
+    if (PREVIEW) return;
     const b = e.currentTarget;
     if (!b.dataset.armed) {
       b.dataset.armed = '1';
@@ -186,6 +212,7 @@
       return;
     }
     store.clear();
+    Portal.forget();
     location.reload();
   });
 
@@ -274,7 +301,7 @@
     } catch (e) {
       Object.assign(task, before);
       renderTodos();
-      toast('保存できませんでした。もう一度お試しください');
+      toast(PREVIEW ? 'プレビューでは保存されません' : '保存できませんでした。もう一度お試しください');
     }
   }
 
@@ -333,7 +360,7 @@
       renderEvents();
       toast('予定を追加しました');
     } catch (ex) {
-      toast('追加できませんでした。もう一度お試しください');
+      toast(PREVIEW ? 'プレビューでは保存されません' : '追加できませんでした。もう一度お試しください');
     } finally {
       btn.disabled = false;
     }
@@ -358,7 +385,7 @@
       toast('予定を削除しました');
     } catch (ex) {
       b.disabled = false;
-      toast('削除できませんでした。もう一度お試しください');
+      toast(PREVIEW ? 'プレビューでは保存されません' : '削除できませんでした。もう一度お試しください');
     }
   });
 
@@ -433,13 +460,16 @@
   /* ギャラリー */
   function renderGallery() {
     $('sec-gallery').hidden = !D.gallery.length || !inTab('sec-gallery');
-    $('gallery').innerHTML = D.gallery.map((g, i) => `<button class="gitem" type="button" data-g="${i}"><img src="${esc(g.img)}" alt="${esc(g.caption)}" loading="lazy" referrerpolicy="no-referrer"><span class="gcap">${esc(g.caption)}</span></button>`).join('');
+    $('gallery').innerHTML = D.gallery.map((g, i) => `<button class="gitem" type="button" data-g="${i}"><img ${g.file ? `data-img="${esc(g.file.fid)}" data-sig="${esc(g.file.sig)}"` : `src="${esc(g.img)}"`} alt="${esc(g.caption)}" referrerpolicy="no-referrer"><span class="gcap">${esc(g.caption)}</span></button>`).join('');
+    fillImages($('gallery'));
   }
   $('gallery').addEventListener('click', e => {
     const b = e.target.closest('[data-g]');
     if (!b) return;
     const g = D.gallery[Number(b.dataset.g)];
-    $('lb-img').src = g.img;
+    const shown = b.querySelector('img').src;
+    if (!shown) return;
+    $('lb-img').src = shown;
     $('lb-img').alt = g.caption || '';
     $('lb-cap').textContent = g.caption || '';
     $('lb').hidden = false;
@@ -452,14 +482,17 @@
   function renderContents() {
     $('sec-contents').hidden = !D.contents.length || !inTab('sec-contents');
     $('contents').innerHTML = D.contents.map(x => {
-      const thumb = x.thumb
+      const thumb = x.thumbFile
+        ? `<div class="thumb"><img data-img="${esc(x.thumbFile.fid)}" data-sig="${esc(x.thumbFile.sig)}" alt=""></div>`
+        : x.thumb
         ? `<div class="thumb"><img src="${esc(x.thumb)}" alt="" loading="lazy" referrerpolicy="no-referrer"></div>`
         : `<div class="thumb">${x.type === '動画' ? '▶ 動画' : esc(x.type || '')}</div>`;
       const inner = `${thumb}<div style="min-width:0"><div class="meta">${x.isNew ? '<span class="pill new">NEW</span>' : ''}<span>${esc(x.type || '')}</span>${x.note ? `<span>${esc(x.note)}</span>` : ''}</div><h3>${esc(x.title)}</h3></div>`;
-      if (x.type === '記事' && x.body) return `<button class="card ct" type="button" data-content="${esc(x.id)}">${inner}</button>`;
+      if (x.body) return `<button class="card ct" type="button" data-content="${esc(x.id)}">${inner}</button>`;
       if (x.url) return `<a class="card ct" href="${esc(x.url)}" target="_blank" rel="noopener">${inner}</a>`;
       return `<div class="card ct">${inner}</div>`;
     }).join('');
+    fillImages($('contents'));
   }
   $('contents').addEventListener('click', e => {
     const b = e.target.closest('[data-content]');
